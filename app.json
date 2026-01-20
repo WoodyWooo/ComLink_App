@@ -1,0 +1,37 @@
+{
+  "expo": {
+    "name": "BT_Connect",
+    "slug": "BT_Connect",
+    "main": "node_modules/expo/AppEntry.js",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/CTsplashBlack_1242x2436.png",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "splash": {
+      "image": "./assets/CTsplashBlack_1242x2436.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#ffffff"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.anonymous.BT-Connect",
+      "infoPlist": {
+        "NSBluetoothAlwaysUsageDescription": "This app uses Bluetooth to connect to your step counter.",
+        "NSBluetoothPeripheralUsageDescription": "This app uses Bluetooth to connect to your step counter."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/CTsplashBlack_1242x2436.png",
+        "backgroundColor": "#ffffff"
+      },
+      "edgeToEdgeEnabled": true,
+      "package": "com.anonymous.BT_Connect"
+    },
+    "web": {
+      "favicon": "./assets/CTsplashBlack_1242x2436.png"
+    }
+  }
+  
+}
