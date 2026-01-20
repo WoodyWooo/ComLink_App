@@ -22,6 +22,7 @@ export default function App() {
   const [stepCount, setStepCount] = useState(0);
   const [stepDataChar, setStepDataChar] = useState(null);
   const [connectionStatus, setConnectionStatus] = useState("Searching...");
+  const [bleState, setBleState] = useState(null);
 
   const progress = (stepCount / 1000) * 100;
 
@@ -32,20 +33,30 @@ export default function App() {
   useEffect(() => {
     try {
       bleManagerRef.current = new BleManager();
+      // Monitor BLE state changes
+      const subscription = bleManagerRef.current.onStateChange((state) => {
+        setBleState(state);
+        if (state === 'PoweredOn') {
+          setConnectionStatus('BLE ready, searching...');
+          searchAndConnectToDevice();
+        } else {
+          setConnectionStatus(`BLE state: ${state}`);
+        }
+      }, true);
+      return () => {
+        subscription.remove();
+        try {
+          if (bleManagerRef.current && bleManagerRef.current.destroy) {
+            bleManagerRef.current.destroy();
+          }
+        } catch (e) {
+          // ignore cleanup errors
+        }
+        bleManagerRef.current = null;
+      };
     } catch (e) {
       console.warn('Failed to create BleManager:', e);
     }
-
-    return () => {
-      try {
-        if (bleManagerRef.current && bleManagerRef.current.destroy) {
-          bleManagerRef.current.destroy();
-        }
-      } catch (e) {
-        // ignore cleanup errors
-      }
-      bleManagerRef.current = null;
-    };
   }, []);
 
   const searchAndConnectToDevice = () => {
@@ -53,6 +64,10 @@ export default function App() {
     if (!mgr) {
       console.warn('BLE manager not ready yet');
       setConnectionStatus('BLE manager not ready');
+      return;
+    }
+    if (bleState !== 'PoweredOn') {
+      setConnectionStatus(`BLE not powered on: ${bleState}`);
       return;
     }
 
@@ -71,10 +86,33 @@ export default function App() {
   };
 
   useEffect(() => {
-    searchAndConnectToDevice();
-  }, []);
+    const mgr = bleManagerRef.current;
+    let subscription = { remove: () => {} };
+    if (mgr && mgr.onDeviceDisconnected) {
+      subscription = mgr.onDeviceDisconnected(deviceID, (error, device) => {
+        if (error) {
+          console.log('Disconnected with error:', error);
+        }
+        setConnectionStatus('Disconnected');
+        console.log('Disconnected device');
+        setStepCount(0); // Reset the step count
+        if (deviceRef.current) {
+          setConnectionStatus('Reconnecting...');
+          connectToDevice(deviceRef.current)
+            .then(() => setConnectionStatus('Connected'))
+            .catch((error) => {
+              console.log('Reconnection failed: ', error);
+              setConnectionStatus('Reconnection failed');
+            });
+        }
+      });
+    } else {
+      console.warn('BLE manager not available for onDeviceDisconnected subscription');
+    }
+    return () => subscription.remove();
+  }, [deviceID]);
 
-const connectToDevice = (device) => {
+  const connectToDevice = (device) => {
     return device
       .connect()
       .then((device) => {
@@ -214,8 +252,8 @@ const styles = StyleSheet.create({
   bottomWrapper: {
     justifyContent: "center",
     alignItems: "center",
-    backgroundColor: "rgba(251, 151, 92, 0.5)",
-    marginBottom: 20,
+    backgroundColor: "rgba(246, 243, 243, 0.5)",
+    marginBottom: 150,
     height: "15%",
     borderRadius: 20,
     width: "90%",
