@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, } from 'react';
 import { StatusBar } from 'expo-status-bar';
-import { StyleSheet, Text, View, ImageBackground } from 'react-native';
+import { StyleSheet, Text, View, ImageBackground, TouchableOpacity, AppState } from 'react-native';
 import { BleManager } from 'react-native-ble-plx';
 import { btoa, atob } from "react-native-quick-base64";
 import { AnimatedCircularProgress } from "react-native-circular-progress";
@@ -21,13 +21,67 @@ export default function App() {
   const [deviceID, setDeviceID] = useState(null);
   const [stepCount, setStepCount] = useState(0);
   const [stepDataChar, setStepDataChar] = useState(null);
-  const [connectionStatus, setConnectionStatus] = useState("Searching...");
+  const [connectionStatus, setConnectionStatus] = useState("BLE off");
   const [bleState, setBleState] = useState(null);
+  const [isBleActive, setIsBleActive] = useState(false);
+  const [volume, setVolume] = useState(0);
+  const [plusPressed, setPlusPressed] = useState(false);
+  const [minusPressed, setMinusPressed] = useState(false);
+  const [blePressed, setBlePressed] = useState(false);
 
-  const progress = (stepCount / 1000) * 100;
+  // Send a base64-encoded volume value over BLE using the discovered characteristic
+  const sendVolumeOverBle = async (val) => {
+    try {
+      if (!stepDataChar) {
+        console.warn('No characteristic available to write volume');
+        return;
+      }
+      const payload = btoa(String(val));
+      if (stepDataChar.writeWithResponse) {
+        await stepDataChar.writeWithResponse(payload);
+      } else if (stepDataChar.writeWithoutResponse) {
+        await stepDataChar.writeWithoutResponse(payload);
+      } else {
+        // Fallback to using manager if characteristic object doesn't expose write
+        const mgr = bleManagerRef.current;
+        if (mgr && deviceID) {
+          await mgr.writeCharacteristicWithResponseForDevice(
+            deviceID,
+            SERVICE_UUID,
+            BT_DATA_CHAR_UUID,
+            payload
+          );
+        } else {
+          console.warn('Cannot write volume: no write method available and manager/device missing');
+        }
+      }
+      console.log('Sent volume over BLE:', val);
+    } catch (e) {
+      console.warn('Failed to send volume over BLE:', e);
+    }
+  };
+
+  // Change volume by delta, clamp between 0 and 60, and send over BLE when changed
+  const changeVolume = (delta) => {
+    setVolume((prev) => {
+      const next = Math.max(0, Math.min(60, prev + delta));
+      if (next !== prev) {
+        // Only try to send if connected
+        if (deviceRef.current && connectionStatus === 'Connected') {
+          sendVolumeOverBle(next);
+        } else {
+          console.log('Volume changed locally, not connected — will not send:', next);
+        }
+      }
+      return next;
+    });
+  };
+
+  const chargePercentage = ((stepCount-330) * 1.11111111111111);
 
   const deviceRef = useRef(null);
   const bleManagerRef = useRef(null);
+  const appState = useRef(AppState.currentState);
 
   // Initialize BleManager after component mounts so native modules are ready.
   useEffect(() => {
@@ -37,8 +91,12 @@ export default function App() {
       const subscription = bleManagerRef.current.onStateChange((state) => {
         setBleState(state);
         if (state === 'PoweredOn') {
-          setConnectionStatus('BLE ready, searching...');
-          searchAndConnectToDevice();
+          if (isBleActive) {
+            setConnectionStatus('BLE ready, searching...');
+            searchAndConnectToDevice();
+          } else {
+            setConnectionStatus('BLE off');
+          }
         } else {
           setConnectionStatus(`BLE state: ${state}`);
         }
@@ -57,7 +115,51 @@ export default function App() {
     } catch (e) {
       console.warn('Failed to create BleManager:', e);
     }
-  }, []);
+  }, [isBleActive]);
+
+  // Pause BLE activity when the app goes to background/inactive, and
+  // optionally resume scanning when it becomes active again.
+  useEffect(() => {
+    const handleAppStateChange = (nextAppState) => {
+      const mgr = bleManagerRef.current;
+
+      // Transition: active -> background/inactive
+      if (appState.current.match(/active/) && nextAppState.match(/inactive|background/)) {
+        // Stop scanning
+        if (mgr && mgr.stopDeviceScan) {
+          try {
+            mgr.stopDeviceScan();
+          } catch (e) {
+            console.warn('Error stopping device scan on background:', e);
+          }
+        }
+
+        // Cancel active connection
+        if (deviceRef.current && deviceRef.current.cancelConnection) {
+          deviceRef.current.cancelConnection().catch((e) => {
+            // ignore errors during background disconnect
+            console.warn('Error cancelling connection on background:', e);
+          });
+        }
+
+        setConnectionStatus('App backgrounded — BLE stopped');
+      }
+
+      // Transition: background/inactive -> active
+      if (appState.current.match(/inactive|background/) && nextAppState === 'active') {
+        // If user has BLE active and radio is powered on, restart scanning
+        if (isBleActive && bleState === 'PoweredOn') {
+          setConnectionStatus('BLE ready, searching...');
+          searchAndConnectToDevice();
+        }
+      }
+
+      appState.current = nextAppState;
+    };
+
+    const subscription = AppState.addEventListener('change', handleAppStateChange);
+    return () => subscription.remove();
+  }, [bleState, isBleActive]);
 
   const searchAndConnectToDevice = () => {
     const mgr = bleManagerRef.current;
@@ -96,7 +198,7 @@ export default function App() {
         setConnectionStatus('Disconnected');
         console.log('Disconnected device');
         setStepCount(0); // Reset the step count
-        if (deviceRef.current) {
+        if (deviceRef.current && isBleActive) {
           setConnectionStatus('Reconnecting...');
           connectToDevice(deviceRef.current)
             .then(() => setConnectionStatus('Connected'))
@@ -110,7 +212,7 @@ export default function App() {
       console.warn('BLE manager not available for onDeviceDisconnected subscription');
     }
     return () => subscription.remove();
-  }, [deviceID]);
+  }, [deviceID, isBleActive]);
 
   const connectToDevice = (device) => {
     return device
@@ -149,32 +251,37 @@ export default function App() {
       });
   };
 
-   useEffect(() => {
-    const mgr = bleManagerRef.current;
-    let subscription = { remove: () => {} };
-    if (mgr && mgr.onDeviceDisconnected) {
-      subscription = mgr.onDeviceDisconnected(deviceID, (error, device) => {
-        if (error) {
-          console.log('Disconnected with error:', error);
-        }
-        setConnectionStatus('Disconnected');
-        console.log('Disconnected device');
-        setStepCount(0); // Reset the step count
-        if (deviceRef.current) {
-          setConnectionStatus('Reconnecting...');
-          connectToDevice(deviceRef.current)
-            .then(() => setConnectionStatus('Connected'))
-            .catch((error) => {
-              console.log('Reconnection failed: ', error);
-              setConnectionStatus('Reconnection failed');
-            });
-        }
-      });
+  const toggleBle = () => {
+    if (!isBleActive) {
+      setIsBleActive(true);
+      if (bleState === 'PoweredOn') {
+        setConnectionStatus('BLE ready, searching...');
+        searchAndConnectToDevice();
+      } else {
+        setConnectionStatus('BLE not powered on');
+      }
     } else {
-      console.warn('BLE manager not available for onDeviceDisconnected subscription');
+      setIsBleActive(false);
+      const mgr = bleManagerRef.current;
+      if (mgr) {
+        mgr.stopDeviceScan();
+        if (deviceRef.current) {
+          deviceRef.current.cancelConnection();
+        }
+      }
+      setConnectionStatus('BLE off');
+      setStepCount(0);
+      setDeviceID(null);
+      deviceRef.current = null;
     }
-    return () => subscription.remove();
-  }, [deviceID]);
+  };
+
+  const getBorderColor = () => {
+    if (connectionStatus === 'Connected') return 'green';
+    if (connectionStatus === 'Disconnected') return 'red';
+    if (connectionStatus === 'BLE off') return 'black';
+    return 'orange';
+  };
 
   return (
   <ImageBackground source={image} style={styles.container}>
@@ -188,17 +295,63 @@ export default function App() {
       {/* Static step display (no animation) */}
       <View style={styles.stepWrapper}>
         <Text style={styles.percent}>
-          {`${Math.round(progress)}%`}
+          {`${Math.round(chargePercentage)}%`}
         </Text>
-        <Text style={styles.steps}>{stepCount}v</Text>
-        </View>
+        <Text style={styles.steps}>{stepCount}mV</Text>
+      </View>
+
+      {/* Volume controls: two circular buttons (+ and -) centered horizontally */}
+      <View style={styles.volumeContainer}>
+        <TouchableOpacity
+          activeOpacity={1}
+          style={[
+            styles.volumeButton,
+            plusPressed ? styles.volumeButtonPressed : null,
+          ]}
+          accessibilityLabel="Increase volume"
+    onPress={() => changeVolume(1)}
+          onPressIn={() => setPlusPressed(true)}
+          onPressOut={() => setPlusPressed(false)}
+        >
+          <View style={[styles.metallicFace, plusPressed && styles.metallicFacePressed]} />
+          <Text style={[styles.volumeButtonText, plusPressed && styles.volumeButtonTextPressed]}>+</Text>
+        </TouchableOpacity>
+
+        <Text style={styles.volumeValue}>{volume}</Text>
+
+        <TouchableOpacity
+          activeOpacity={1}
+          style={[
+            styles.volumeButton,
+            minusPressed ? styles.volumeButtonPressed : null,
+          ]}
+          accessibilityLabel="Decrease volume"
+    onPress={() => changeVolume(-1)}
+          onPressIn={() => setMinusPressed(true)}
+          onPressOut={() => setMinusPressed(false)}
+        >
+          <View style={[styles.metallicFace, minusPressed && styles.metallicFacePressed]} />
+          <Text style={[styles.volumeButtonText, minusPressed && styles.volumeButtonTextPressed]}>−</Text>
+        </TouchableOpacity>
+      </View>
     </View>
 
-    <View style={styles.bottomWrapper}>
-      <Text style={styles.connectionStatus}>
+    <TouchableOpacity
+      activeOpacity={1}
+      style={[
+        styles.bottomWrapper,
+        blePressed ? styles.volumeButtonPressed : null,
+        { borderWidth: 2, borderColor: getBorderColor() },
+      ]}
+      onPress={toggleBle}
+      onPressIn={() => setBlePressed(true)}
+      onPressOut={() => setBlePressed(false)}
+    >
+      <View style={[styles.bleMetallicFace, blePressed && styles.metallicFacePressed]} />
+      <Text style={[styles.connectionStatus, blePressed && styles.volumeButtonTextPressed]}>
         {connectionStatus}
       </Text>
-    </View>
+    </TouchableOpacity>
   </ImageBackground>
 );
 }
@@ -252,7 +405,7 @@ const styles = StyleSheet.create({
   bottomWrapper: {
     justifyContent: "center",
     alignItems: "center",
-    backgroundColor: "rgba(246, 243, 243, 0.5)",
+    backgroundColor: "transparent",
     marginBottom: 150,
     height: "15%",
     borderRadius: 20,
@@ -264,5 +417,89 @@ const styles = StyleSheet.create({
     color: "white",
     fontWeight: "bold",
     fontFamily: "System",
+  },
+  volumeContainer: {
+    width: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 20,
+  },
+  volumeButton: {
+    width: 64, // ~10mm on mdpi devices
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: 'transparent',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginVertical: 6,
+    // shadows for iOS
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 4,
+    // elevation for Android
+    elevation: 6,
+  },
+  volumeButtonPressed: {
+    transform: [{ translateY: 1 }, { scale: 0.98 }],
+  },
+  metallicFace: {
+    position: 'absolute',
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: '#c3c7cb',
+    borderWidth: 1,
+    borderColor: '#8f9498',
+    // highlight/top edge
+    borderTopColor: '#ffffff',
+    borderLeftColor: '#e6e9ec',
+    // darker bottom edge
+    borderBottomColor: '#8b8f93',
+    borderRightColor: '#9aa0a6',
+    // inner shine
+    shadowColor: '#fff',
+    shadowOffset: { width: -2, height: -2 },
+    shadowOpacity: 0.2,
+    shadowRadius: 2,
+  },
+  metallicFacePressed: {
+    backgroundColor: '#9aa0a6',
+    borderTopColor: '#bfc4c7',
+    borderBottomColor: '#6f7376',
+    shadowOpacity: 0.05,
+    transform: [{ translateY: 1 }],
+  },
+  volumeButtonText: {
+    fontSize: 32,
+    color: 'white',
+    fontWeight: 'bold',
+  },
+  volumeButtonTextPressed: {
+    color: '#f0f0f0',
+  },
+  bleMetallicFace: {
+    position: 'absolute',
+    left: '4%',
+    right: '4%',
+    top: '8%',
+    bottom: '8%',
+    borderRadius: 16,
+    backgroundColor: '#c3c7cb',
+    borderWidth: 1,
+    borderColor: '#8f9498',
+    borderTopColor: '#ffffff',
+    borderLeftColor: '#e6e9ec',
+    borderBottomColor: '#8b8f93',
+    borderRightColor: '#9aa0a6',
+    shadowColor: '#fff',
+    shadowOffset: { width: -2, height: -2 },
+    shadowOpacity: 0.2,
+    shadowRadius: 2,
+  },
+  volumeValue: {
+    fontSize: 24,
+    color: 'white',
+    marginVertical: 6,
   },
 });
