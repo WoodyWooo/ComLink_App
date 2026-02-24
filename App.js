@@ -295,7 +295,7 @@ export default function App() {
       {/* Static step display (no animation) */}
       <View style={styles.stepWrapper}>
         <Text style={styles.percent}>
-          {`${Math.round(chargePercentage)}%`}
+          {connectionStatus === 'Connected' ? `${Math.round(chargePercentage)}%` : '---'}
         </Text>
         <Text style={styles.steps}>{stepCount}mV</Text>
       </View>
