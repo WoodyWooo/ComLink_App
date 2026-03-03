@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { StyleSheet, Text, View, ImageBackground, TouchableOpacity, AppState } from 'react-native';
+import Pairing from './Pairing';
 import { BleManager } from 'react-native-ble-plx';
 import { btoa, atob } from "react-native-quick-base64";
 import { AnimatedCircularProgress } from "react-native-circular-progress";
@@ -15,10 +16,13 @@ import image from "./assets/cieloAtacama.png";
 
 const SERVICE_UUID = "4fafc201-1fb5-459e-8fcc-c5c9c331914b";
 const BT_DATA_CHAR_UUID = "beefcafe-36e1-4688-b7f5-00000000000b";
-
+// The device name we target for automatic searches. It's now stateful so
+// Pairing can update it when the user selects a device.
+const DEFAULT_DEVICE_NAME = "NoDevice";
 
 export default function App() {
   const [deviceID, setDeviceID] = useState(null);
+  const [deviceName, setDeviceName] = useState(DEFAULT_DEVICE_NAME);
   const [stepCount, setStepCount] = useState(0);
   const [stepDataChar, setStepDataChar] = useState(null);
   const [connectionStatus, setConnectionStatus] = useState("BLE off");
@@ -28,6 +32,8 @@ export default function App() {
   const [plusPressed, setPlusPressed] = useState(false);
   const [minusPressed, setMinusPressed] = useState(false);
   const [blePressed, setBlePressed] = useState(false);
+  const [findPressed, setFindPressed] = useState(false);
+  const [showPairing, setShowPairing] = useState(false);
 
   // Send a base64-encoded volume value over BLE using the discovered characteristic
   const sendVolumeOverBle = async (val) => {
@@ -82,6 +88,15 @@ export default function App() {
   const deviceRef = useRef(null);
   const bleManagerRef = useRef(null);
   const appState = useRef(AppState.currentState);
+
+  // Helper to read advertised/local name from a device. Prefer localName or
+  // localNames (array) when available, then fall back to `name`.
+  const getAdvertisedName = (d) => {
+    if (!d) return '';
+    if (d.localName) return d.localName;
+    if (d.localNames && Array.isArray(d.localNames) && d.localNames.length) return d.localNames[0];
+    return d.name || '';
+  };
 
   // Initialize BleManager after component mounts so native modules are ready.
   useEffect(() => {
@@ -179,7 +194,9 @@ export default function App() {
         setConnectionStatus('Error searching for devices');
         return;
       }
-      if (device && device.name === 'BT_Connect') {
+      // match the device name state (allows Pairing to change the target)
+      const advName = getAdvertisedName(device);
+      if (device && advName === deviceName) {
         mgr.stopDeviceScan();
         setConnectionStatus('Connecting...');
         connectToDevice(device);
@@ -276,12 +293,33 @@ export default function App() {
     }
   };
 
+  // Show pairing page
+  const findDevice = () => setShowPairing(true);
+
   const getBorderColor = () => {
     if (connectionStatus === 'Connected') return 'green';
     if (connectionStatus === 'Disconnected') return 'red';
     if (connectionStatus === 'BLE off') return 'black';
     return 'orange';
   };
+
+  if (showPairing) {
+    return (
+      <Pairing
+        bleManagerRef={bleManagerRef}
+        onClose={() => setShowPairing(false)}
+        deviceSelected={deviceName && deviceName !== DEFAULT_DEVICE_NAME}
+        onConnect={(device) => {
+          setShowPairing(false);
+          setConnectionStatus('Connecting...');
+          // Save the chosen device name so automatic searches target it
+          if (device) setDeviceName(getAdvertisedName(device));
+          // Kick off connection flow
+          connectToDevice(device);
+        }}
+      />
+    );
+  }
 
   return (
   <ImageBackground source={image} style={styles.container}>
@@ -352,6 +390,24 @@ export default function App() {
         {connectionStatus}
       </Text>
     </TouchableOpacity>
+
+    {/* Small find device button under BLE button */}
+    <TouchableOpacity
+      activeOpacity={1}
+      style={[
+        styles.bottomWrapperSmall,
+        findPressed ? styles.volumeButtonPressed : null,
+        { borderWidth: 1, borderColor: deviceName && deviceName !== DEFAULT_DEVICE_NAME ? 'green' : '#666' },
+      ]}
+      onPress={findDevice}
+      onPressIn={() => setFindPressed(true)}
+      onPressOut={() => setFindPressed(false)}
+    >
+      <View style={[styles.bleMetallicFaceSmall, findPressed && styles.metallicFacePressed]} />
+      <Text style={[styles.findButtonText, findPressed && styles.volumeButtonTextPressed]}>
+        {deviceName && deviceName !== DEFAULT_DEVICE_NAME ? deviceName : 'find device'}
+      </Text>
+    </TouchableOpacity>
   </ImageBackground>
 );
 }
@@ -406,7 +462,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
     backgroundColor: "transparent",
-    marginBottom: 150,
+    marginBottom: 80,
     height: "15%",
     borderRadius: 20,
     width: "90%",
@@ -496,6 +552,41 @@ const styles = StyleSheet.create({
     shadowOffset: { width: -2, height: -2 },
     shadowOpacity: 0.2,
     shadowRadius: 2,
+  },
+  bleMetallicFaceSmall: {
+    position: 'absolute',
+    left: '10%',
+    right: '10%',
+    top: '12%',
+    bottom: '12%',
+    borderRadius: 10,
+    backgroundColor: '#c3c7cb',
+    borderWidth: 1,
+    borderColor: '#8f9498',
+    borderTopColor: '#ffffff',
+    borderLeftColor: '#e6e9ec',
+    borderBottomColor: '#8b8f93',
+    borderRightColor: '#9aa0a6',
+    shadowColor: '#fff',
+    shadowOffset: { width: -2, height: -2 },
+    shadowOpacity: 0.2,
+    shadowRadius: 2,
+  },
+  bottomWrapperSmall: {
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: 'transparent',
+    marginBottom: 150,
+    height: '7.5%',
+    borderRadius: 12,
+    width: '60%',
+    alignSelf: 'center',
+  },
+  findButtonText: {
+    fontSize: 14,
+    color: 'white',
+    fontWeight: '600',
+    textTransform: 'lowercase',
   },
   volumeValue: {
     fontSize: 24,

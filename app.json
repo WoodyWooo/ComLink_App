@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "BT_Connect",
-    "slug": "BT_Connect",
+  "name": "ComLinkApp",
+  "slug": "ComLinkApp",
     "main": "node_modules/expo/AppEntry.js",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -15,7 +15,7 @@
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.anonymous.BT-Connect",
+  "bundleIdentifier": "com.anonymous.ComLinkApp",
       "infoPlist": {
         "NSBluetoothAlwaysUsageDescription": "This app uses Bluetooth to connect to your step counter.",
         "NSBluetoothPeripheralUsageDescription": "This app uses Bluetooth to connect to your step counter."
@@ -27,7 +27,7 @@
         "backgroundColor": "#ffffff"
       },
       "edgeToEdgeEnabled": true,
-      "package": "com.anonymous.BT_Connect",
+  "package": "com.anonymous.comlinkapp",
       "permissions": [
         "android.permission.BLUETOOTH",
         "android.permission.BLUETOOTH_ADMIN",
